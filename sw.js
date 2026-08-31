@@ -1,7 +1,8 @@
 // Minimal offline app-shell cache. Everything the app needs (including the
 // Dexie library) is served from this same origin, so once it's cached the
-// app works with no network at all.
-const CACHE_NAME = "daily-log-v4";
+// core app works with no network at all. The one exception is the optional
+// wearable sync, which talks directly to Google's servers when you use it.
+const CACHE_NAME = "daily-log-v5";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -29,7 +30,9 @@ self.addEventListener("activate", (event) => {
 });
 
 // Cache-first for the app shell; network falls back to cache for everything
-// else same-origin. This app makes no cross-origin requests at all.
+// else same-origin. Requests to Google (OAuth + the Health API sync) are
+// cross-origin GETs/POSTs that simply won't be in this cache, so they pass
+// straight through to the network untouched.
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   event.respondWith(

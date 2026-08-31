@@ -552,3 +552,58 @@ textarea { resize: vertical; }
   border-style: dashed;
   box-shadow: none;
 }
+
+/* ---------- Wearable ---------- */
+.wearable-card {
+  background: linear-gradient(135deg, var(--primary-tint), #fff);
+  border-color: var(--primary-light);
+}
+
+.wearable-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.wearable-legend {
+  font-weight: 800;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--primary);
+}
+
+.wearable-card .hint { margin: 0; text-align: right; }
+
+.wearable-stats-row {
+  display: flex;
+  gap: 1.4rem;
+}
+
+.wearable-stat {
+  display: flex;
+  flex-direction: column;
+}
+
+.wearable-stat .w-value {
+  font-weight: 800;
+  font-size: 1.3rem;
+  color: var(--gray-900);
+}
+
+.wearable-stat .w-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.wearable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.6rem 0;
+}

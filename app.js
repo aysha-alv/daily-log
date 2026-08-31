@@ -8,6 +8,9 @@ db.version(1).stores({
   entries: "date", // date = "YYYY-MM-DD", primary key
   settings: "key"
 });
+db.version(2).stores({
+  wearableDays: "date" // synced Google Health data, one row per calendar day
+});
 
 const DEFAULT_MOOD_TAGS = ["Anxious", "Calm", "Tired", "Energized", "Irritable", "Content", "Stressed", "Happy"];
 const DEFAULT_SUBSTANCE_TYPES = ["Caffeine", "Alcohol", "Nicotine"];
@@ -78,9 +81,19 @@ async function init() {
   wireEntryForm();
   wireHistory();
   wireSettings();
+  wireWearable();
+  await renderWearableSettings();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+
+  // If we just came back from Google's consent screen, finish the handshake.
+  // Otherwise, quietly refresh data in the background if we're due for it.
+  if (window.location.search.includes("code=") || window.location.search.includes("error=")) {
+    await handleOAuthRedirect();
+  } else {
+    maybeBackgroundSync();
   }
 }
 
@@ -219,6 +232,7 @@ async function loadEntryForDate(date) {
   currentEntry = existing ? JSON.parse(JSON.stringify(existing)) : emptyEntry(date);
   renderEntryForm();
   $("#saveStatus").textContent = existing ? "Loaded a saved entry for this day." : "";
+  await renderWearableToday();
 }
 
 function renderMoodTags() {
@@ -461,29 +475,41 @@ function wireHistory() {
 
   $("#exportCsv").addEventListener("click", async () => {
     const all = await db.entries.orderBy("date").toArray();
-    downloadFile(toCsv(all), "daily-log-export.csv", "text/csv");
+    downloadFile(await toCsv(all), "daily-log-export.csv", "text/csv");
   });
 }
 
-function toCsv(entries) {
-  const header = ["date", "mood", "energy", "anxiety", "stress", "moodTags", "moodNotes", "substances", "food", "period", "flow", "bloating", "bloatingTiming", "bloatingNotes", "generalNotes"];
-  const rows = entries.map((e) => [
-    e.date,
-    e.mood ?? "",
-    e.energy ?? "",
-    e.anxiety ?? "",
-    e.stress ?? "",
-    (e.moodTags || []).join("; "),
-    e.moodNotes || "",
-    (e.substances || []).map((s) => `${s.type}: ${s.notes}`).join("; "),
-    (e.food || []).map((f) => `${f.meal}: ${f.notes}`).join("; "),
-    e.period ? "yes" : "no",
-    e.period ? e.flow || "" : "",
-    e.bloating ?? "",
-    (e.bloatingTiming || []).join("; "),
-    e.bloatingNotes || "",
-    e.generalNotes || ""
-  ]);
+async function toCsv(entries) {
+  const wearableRows = await db.wearableDays.toArray();
+  const wearableByDate = Object.fromEntries(wearableRows.map((w) => [w.date, w]));
+  const header = [
+    "date", "mood", "energy", "anxiety", "stress", "moodTags", "moodNotes", "substances", "food",
+    "period", "flow", "bloating", "bloatingTiming", "bloatingNotes", "generalNotes",
+    "wearableSteps", "wearableSleepHours", "wearableRestingHR"
+  ];
+  const rows = entries.map((e) => {
+    const w = wearableByDate[e.date] || {};
+    return [
+      e.date,
+      e.mood ?? "",
+      e.energy ?? "",
+      e.anxiety ?? "",
+      e.stress ?? "",
+      (e.moodTags || []).join("; "),
+      e.moodNotes || "",
+      (e.substances || []).map((s) => `${s.type}: ${s.notes}`).join("; "),
+      (e.food || []).map((f) => `${f.meal}: ${f.notes}`).join("; "),
+      e.period ? "yes" : "no",
+      e.period ? e.flow || "" : "",
+      e.bloating ?? "",
+      (e.bloatingTiming || []).join("; "),
+      e.bloatingNotes || "",
+      e.generalNotes || "",
+      w.steps ?? "",
+      w.sleepMinutes != null ? (w.sleepMinutes / 60).toFixed(1) : "",
+      w.restingHeartRate ?? ""
+    ];
+  });
   const escapeCell = (v) => `"${String(v).replace(/"/g, '""')}"`;
   return [header, ...rows].map((r) => r.map(escapeCell).join(",")).join("\n");
 }
@@ -502,6 +528,338 @@ function downloadFile(content, filename, mime) {
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---------- Wearable (Google Health) integration ----------
+// Authorization Code + PKCE flow — no client secret involved, which matters
+// because this app's source lives in a public GitHub repo. Tokens (and only
+// tokens) are saved to the same local IndexedDB everything else uses; no
+// server of ours ever sees them. See PLAN.md / repo README for the Google
+// Cloud project this talks to.
+const GOOGLE_CLIENT_ID = "72281476021-puackbiqlbjfujnssit67qs672c583ir.apps.googleusercontent.com";
+const GOOGLE_REDIRECT_URI = "https://aysha-alv.github.io/daily-log/";
+const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+const GOOGLE_HEALTH_API = "https://health.googleapis.com/v4";
+const GOOGLE_HEALTH_SCOPES = [
+  "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
+  "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
+  "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly"
+].join(" ");
+// Kebab-case Google Health data types pulled on every sync.
+const WEARABLE_DATA_TYPES = ["steps", "sleep", "daily-resting-heart-rate"];
+const WEARABLE_SYNC_DAYS = 14; // how many days back each sync re-checks
+const BACKGROUND_SYNC_MIN_GAP_MS = 6 * 60 * 60 * 1000; // don't auto-sync more than every 6h
+
+function randomBytes(len) {
+  const arr = new Uint8Array(len);
+  crypto.getRandomValues(arr);
+  return arr;
+}
+function base64UrlEncode(bytes) {
+  let str = "";
+  bytes.forEach((b) => (str += String.fromCharCode(b)));
+  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function sha256(input) {
+  const data = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return new Uint8Array(digest);
+}
+
+async function startWearableConnect() {
+  const verifier = base64UrlEncode(randomBytes(64));
+  const challenge = base64UrlEncode(await sha256(verifier));
+  const state = base64UrlEncode(randomBytes(16));
+  sessionStorage.setItem("gh_pkce_verifier", verifier);
+  sessionStorage.setItem("gh_oauth_state", state);
+  const params = new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: GOOGLE_REDIRECT_URI,
+    response_type: "code",
+    access_type: "offline",
+    prompt: "consent",
+    scope: GOOGLE_HEALTH_SCOPES,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state
+  });
+  window.location.href = `${GOOGLE_AUTH_ENDPOINT}?${params.toString()}`;
+}
+
+async function handleOAuthRedirect() {
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("code");
+  const error = params.get("error");
+  const returnedState = params.get("state");
+  const expectedState = sessionStorage.getItem("gh_oauth_state");
+  // Clean the URL right away so a page refresh never replays the code.
+  window.history.replaceState({}, document.title, window.location.pathname);
+
+  if (error) {
+    await renderWearableSettings();
+    $("#wearableConnectionState").textContent = `Connection cancelled (${error}).`;
+    return;
+  }
+  if (!code || !expectedState || returnedState !== expectedState) {
+    await renderWearableSettings();
+    $("#wearableConnectionState").textContent = "Connection failed — please try again.";
+    return;
+  }
+  const verifier = sessionStorage.getItem("gh_pkce_verifier");
+  sessionStorage.removeItem("gh_pkce_verifier");
+  sessionStorage.removeItem("gh_oauth_state");
+  if (!verifier) {
+    await renderWearableSettings();
+    $("#wearableConnectionState").textContent = "Connection failed — please try again.";
+    return;
+  }
+
+  try {
+    const body = new URLSearchParams({
+      code,
+      client_id: GOOGLE_CLIENT_ID,
+      redirect_uri: GOOGLE_REDIRECT_URI,
+      grant_type: "authorization_code",
+      code_verifier: verifier
+    });
+    const res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const tokenData = await res.json();
+    if (!res.ok) throw new Error(tokenData.error_description || tokenData.error || "Token exchange failed");
+    await saveWearableAuth(tokenData);
+    switchTab("settings");
+    $("#wearableConnectionState").textContent = "Connected! Syncing your data now…";
+    await syncWearableData();
+  } catch (err) {
+    console.error("Google Health token exchange failed:", err);
+    await renderWearableSettings();
+    $("#wearableConnectionState").textContent = "Couldn't finish connecting — please try again.";
+  }
+}
+
+async function saveWearableAuth(tokenData) {
+  const now = Date.now();
+  const existingRow = await db.settings.get("wearableAuth");
+  const existing = existingRow ? existingRow.value : {};
+  const auth = {
+    accessToken: tokenData.access_token,
+    // Google only sends a refresh_token on the first consent (or when prompt=consent
+    // forces re-issue) — keep the old one if this particular response omitted it.
+    refreshToken: tokenData.refresh_token || existing.refreshToken || null,
+    expiresAt: now + (tokenData.expires_in || 3600) * 1000,
+    refreshExpiresAt: tokenData.refresh_token_expires_in
+      ? now + tokenData.refresh_token_expires_in * 1000
+      : existing.refreshExpiresAt || null,
+    connectedAt: existing.connectedAt || now
+  };
+  await db.settings.put({ key: "wearableAuth", value: auth });
+  return auth;
+}
+
+async function getWearableAuth() {
+  const row = await db.settings.get("wearableAuth");
+  return row ? row.value : null;
+}
+
+async function disconnectWearable() {
+  await db.settings.delete("wearableAuth");
+  await renderWearableSettings();
+}
+
+// Returns a usable access token (refreshing first if it's stale), or null if
+// the user needs to reconnect — no auth on file, or Google rejected the
+// refresh (e.g. the 7-day testing-mode refresh token expired).
+async function getValidAccessToken() {
+  const auth = await getWearableAuth();
+  if (!auth) return null;
+  if (auth.expiresAt - 60000 > Date.now()) return auth.accessToken;
+  if (!auth.refreshToken) return null;
+
+  try {
+    const body = new URLSearchParams({
+      refresh_token: auth.refreshToken,
+      client_id: GOOGLE_CLIENT_ID,
+      grant_type: "refresh_token"
+    });
+    const res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const tokenData = await res.json();
+    if (!res.ok) throw new Error(tokenData.error_description || tokenData.error || "Refresh failed");
+    const updated = await saveWearableAuth(tokenData);
+    return updated.accessToken;
+  } catch (err) {
+    console.warn("Google Health refresh token rejected — reconnect needed:", err);
+    return null;
+  }
+}
+
+function civilDate(dateStr) {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  return { year, month, day };
+}
+function civilDateToStr(civil) {
+  if (!civil) return null;
+  const d = civil.date || civil;
+  if (!d || !d.year) return null;
+  return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`;
+}
+function camelCase(kebab) {
+  return kebab.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+}
+// Google's exact rollup value shape isn't the same guarantee across data
+// types, so this tries the common patterns rather than assuming one. The
+// full raw point is always kept alongside this in case the guess is wrong.
+function extractRollupValue(point, dataType) {
+  const candidates = [point.value, point[camelCase(dataType)], point.count, point.sum, point.average, point.total];
+  for (const c of candidates) {
+    if (c == null) continue;
+    if (typeof c === "number") return c;
+    if (typeof c === "string" && c.trim() !== "" && !isNaN(Number(c))) return Number(c);
+    if (typeof c === "object") {
+      for (const key of ["value", "count", "minutes", "durationMinutes", "beatsPerMinute", "sum", "average"]) {
+        if (typeof c[key] === "number") return c[key];
+        if (typeof c[key] === "string" && !isNaN(Number(c[key]))) return Number(c[key]);
+      }
+    }
+  }
+  return null;
+}
+
+// Pulls each data type's daily rollup for the sync window and stores
+// whatever numbers it can find per calendar day, alongside the raw response.
+async function syncWearableData() {
+  const token = await getValidAccessToken();
+  if (!token) {
+    await renderWearableSettings();
+    return;
+  }
+  $("#wearableConnectionState").textContent = "Syncing…";
+
+  const end = todayStr();
+  const start = addDays(end, -WEARABLE_SYNC_DAYS);
+  const byDate = {};
+
+  for (const dataType of WEARABLE_DATA_TYPES) {
+    try {
+      const res = await fetch(`${GOOGLE_HEALTH_API}/users/me/dataTypes/${dataType}/dataPoints:dailyRollUp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ range: { start: civilDate(start), end: civilDate(end) } })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        console.warn(`Google Health "${dataType}" rollup failed (${res.status}):`, json);
+        continue;
+      }
+      const points = json.rollupDataPoints || json.dataPoints || [];
+      points.forEach((point) => {
+        const date = civilDateToStr(point.civilStartTime || point.civilDate || point.date);
+        if (!date) return;
+        byDate[date] = byDate[date] || { date, raw: {} };
+        byDate[date].raw[dataType] = point;
+        const value = extractRollupValue(point, dataType);
+        if (value === null) return;
+        if (dataType === "steps") byDate[date].steps = value;
+        else if (dataType === "sleep") byDate[date].sleepMinutes = value;
+        else if (dataType === "daily-resting-heart-rate") byDate[date].restingHeartRate = value;
+      });
+    } catch (err) {
+      console.warn(`Google Health "${dataType}" sync error:`, err);
+    }
+  }
+
+  const rows = Object.values(byDate);
+  for (const row of rows) {
+    const existing = await db.wearableDays.get(row.date);
+    await db.wearableDays.put({ ...(existing || {}), ...row, syncedAt: new Date().toISOString() });
+  }
+  await db.settings.put({ key: "wearableLastSync", value: new Date().toISOString() });
+
+  await renderWearableSettings();
+  await renderWearableToday();
+}
+
+// Runs a sync in the background on ordinary page loads, without blocking
+// startup and without nagging Google's API on every single visit.
+async function maybeBackgroundSync() {
+  const auth = await getWearableAuth();
+  if (!auth) return;
+  const lastSyncRow = await db.settings.get("wearableLastSync");
+  const lastSync = lastSyncRow ? new Date(lastSyncRow.value).getTime() : 0;
+  if (Date.now() - lastSync < BACKGROUND_SYNC_MIN_GAP_MS) return;
+  syncWearableData().catch((err) => console.warn("Background wearable sync failed:", err));
+}
+
+function wireWearable() {
+  $("#connectWearableBtn").addEventListener("click", startWearableConnect);
+  $("#syncWearableBtn").addEventListener("click", syncWearableData);
+  $("#disconnectWearableBtn").addEventListener("click", async () => {
+    const ok = confirm("Disconnect your wearable? Data already synced to this device stays put.");
+    if (!ok) return;
+    await disconnectWearable();
+  });
+}
+
+async function renderWearableSettings() {
+  const auth = await getWearableAuth();
+  const statusEl = $("#wearableConnectionState");
+  const connectBtn = $("#connectWearableBtn");
+  const syncBtn = $("#syncWearableBtn");
+  const disconnectBtn = $("#disconnectWearableBtn");
+  const lastSyncRow = await db.settings.get("wearableLastSync");
+
+  if (!auth) {
+    statusEl.textContent = "Not connected.";
+    connectBtn.textContent = "Connect wearable";
+    connectBtn.classList.remove("hidden");
+    syncBtn.classList.add("hidden");
+    disconnectBtn.classList.add("hidden");
+    return;
+  }
+
+  const refreshExpired = auth.refreshExpiresAt && auth.refreshExpiresAt < Date.now();
+  if (refreshExpired) {
+    statusEl.textContent = "Connection expired — reconnect to keep syncing (Google logs testing-mode apps out after 7 days).";
+    connectBtn.textContent = "Reconnect wearable";
+    connectBtn.classList.remove("hidden");
+    syncBtn.classList.add("hidden");
+    disconnectBtn.classList.remove("hidden");
+    return;
+  }
+
+  statusEl.textContent = lastSyncRow
+    ? `Connected — last synced ${new Date(lastSyncRow.value).toLocaleString()}.`
+    : "Connected — not synced yet.";
+  connectBtn.classList.add("hidden");
+  syncBtn.classList.remove("hidden");
+  disconnectBtn.classList.remove("hidden");
+}
+
+async function renderWearableToday() {
+  const card = $("#wearableTodayCard");
+  if (!card) return;
+  const statusEl = $("#wearableStatus");
+  if (statusEl) {
+    const lastSyncRow = await db.settings.get("wearableLastSync");
+    statusEl.textContent = lastSyncRow ? `Synced ${new Date(lastSyncRow.value).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "";
+  }
+  const row = await db.wearableDays.get(currentDate);
+  if (!row || (row.steps == null && row.sleepMinutes == null && row.restingHeartRate == null)) {
+    card.innerHTML = `<p class="hint">No wearable data synced for this day yet.</p>`;
+    return;
+  }
+  const parts = [];
+  if (row.steps != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.steps).toLocaleString()}</span><span class="w-label">steps</span></div>`);
+  if (row.sleepMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${(row.sleepMinutes / 60).toFixed(1)}h</span><span class="w-label">sleep</span></div>`);
+  if (row.restingHeartRate != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.restingHeartRate)}</span><span class="w-label">resting HR</span></div>`);
+  card.innerHTML = `<div class="wearable-stats-row">${parts.join("")}</div>`;
 }
 
 init();

@@ -33,6 +33,14 @@
 
   <!-- ============ TODAY / ENTRY FORM ============ -->
   <section id="tab-today" class="tab-panel active">
+    <section class="card wearable-card" id="wearableTodayWrap">
+      <div class="wearable-card-head">
+        <span class="wearable-legend">From your wearable</span>
+        <span class="hint" id="wearableStatus"></span>
+      </div>
+      <div id="wearableTodayCard"><p class="hint">No wearable data synced for this day yet.</p></div>
+    </section>
+
     <form id="entryForm">
 
       <fieldset class="card">
@@ -119,6 +127,17 @@
 
   <!-- ============ SETTINGS ============ -->
   <section id="tab-settings" class="tab-panel">
+    <fieldset class="card">
+      <legend>Wearable</legend>
+      <p class="hint" id="wearableConnectionState">Not connected.</p>
+      <div class="wearable-actions">
+        <button type="button" class="add-row-btn hidden" id="connectWearableBtn">Connect wearable</button>
+        <button type="button" class="add-row-btn hidden" id="syncWearableBtn">Sync now</button>
+        <button type="button" class="danger-btn hidden" id="disconnectWearableBtn">Disconnect</button>
+      </div>
+      <p class="hint">Connects to Google Health so steps, sleep, and heart rate show up alongside what you log here. Nothing leaves this device except the direct request to Google — there's no server in between.</p>
+    </fieldset>
+
     <fieldset class="card">
       <legend>Mood tags</legend>
       <p class="hint">Quick-select tags shown under the mood slider.</p>

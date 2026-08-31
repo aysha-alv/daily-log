@@ -1,7 +1,7 @@
 // Minimal offline app-shell cache. Everything the app needs (including the
 // Dexie library) is served from this same origin, so once it's cached the
 // app works with no network at all.
-const CACHE_NAME = "daily-log-v3";
+const CACHE_NAME = "daily-log-v4";
 const APP_SHELL = [
   "./",
   "./index.html",

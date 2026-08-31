@@ -37,9 +37,19 @@
 
       <fieldset class="card">
         <legend>Mood</legend>
-        <label class="range-label" for="moodScale">How are you feeling? <span id="moodScaleValue">—</span></label>
-        <input type="range" id="moodScale" min="1" max="10" step="1" />
+        <label class="range-label" for="moodScale">How are you feeling? <span class="scale-value" id="moodScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="moodScale" min="1" max="10" step="1" />
         <div class="chip-row" id="moodTags"></div>
+
+        <label class="range-label" for="energyScale">Energy <span class="scale-value" id="energyScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="energyScale" min="1" max="10" step="1" />
+
+        <label class="range-label" for="anxietyScale">Anxiety <span class="scale-value" id="anxietyScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="anxietyScale" min="1" max="10" step="1" />
+
+        <label class="range-label" for="stressScale">Stress <span class="scale-value" id="stressScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="stressScale" min="1" max="10" step="1" />
+
         <input type="text" id="moodNotes" placeholder="Anything about how you're feeling (optional)" />
       </fieldset>
 
@@ -54,6 +64,16 @@
         <legend>Food</legend>
         <div id="foodRows" class="dynamic-rows"></div>
         <button type="button" class="add-row-btn" id="addFoodRow">+ Add entry</button>
+      </fieldset>
+
+      <fieldset class="card">
+        <legend>Bloating</legend>
+        <label class="range-label" for="bloatingScale">How bloated do you feel? <span class="scale-value" id="bloatingScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="bloatingScale" min="0" max="10" step="1" />
+        <p class="hint timing-hint">When?</p>
+        <div class="chip-row" id="bloatingTiming"></div>
+        <input type="text" id="bloatingNotes" placeholder="Suspect anything? (optional)" />
+        <p class="hint">Log what you ate above on the same days to spot patterns later, on the History tab's export.</p>
       </fieldset>
 
       <fieldset class="card">

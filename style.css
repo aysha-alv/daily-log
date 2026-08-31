@@ -210,22 +210,25 @@ main {
   margin: 0.4rem 0 0;
   line-height: 1.4;
 }
+.hint.timing-hint { margin-bottom: 0.5rem; }
 
 .range-label {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
   font-size: 0.92rem;
-  margin-bottom: 0.5rem;
+  margin: 1rem 0 0.5rem;
   color: var(--ink-soft);
   font-weight: 600;
 }
+.card > .range-label:first-of-type { margin-top: 0; }
 
-#moodScaleValue {
+.scale-value {
   font-weight: 800;
   font-size: 1.05rem;
   color: var(--primary);
 }
+
 
 /* Custom slider */
 input[type="range"] {

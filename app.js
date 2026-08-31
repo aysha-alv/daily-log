@@ -11,6 +11,9 @@ db.version(1).stores({
 
 const DEFAULT_MOOD_TAGS = ["Anxious", "Calm", "Tired", "Energized", "Irritable", "Content", "Stressed", "Happy"];
 const DEFAULT_SUBSTANCE_TYPES = ["Caffeine", "Alcohol", "Nicotine"];
+const BLOATING_TIMINGS = ["Morning", "Afternoon", "Evening", "All day"];
+// Sliders that follow the same 1-10 "how much" pattern, wired generically below.
+const SCALE_FIELDS = ["mood", "energy", "anxiety", "stress"];
 
 // ---------- Small helpers ----------
 const $ = (sel) => document.querySelector(sel);
@@ -38,12 +41,18 @@ function emptyEntry(date) {
   return {
     date,
     mood: null,
+    energy: null,
+    anxiety: null,
+    stress: null,
     moodTags: [],
     moodNotes: "",
     substances: [],
     food: [],
     period: false,
     flow: "light",
+    bloating: null,
+    bloatingTiming: [],
+    bloatingNotes: "",
     generalNotes: "",
     updatedAt: null
   };
@@ -228,6 +237,23 @@ function renderMoodTags() {
   });
 }
 
+// Single-select chip row (e.g. "when did the bloating happen") — clicking a
+// selected chip again clears it, so "no answer" stays possible.
+function renderBloatingTiming() {
+  const wrap = $("#bloatingTiming");
+  wrap.innerHTML = BLOATING_TIMINGS.map(
+    (t) => `<button type="button" class="chip${currentEntry.bloatingTiming.includes(t) ? " selected" : ""}" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`
+  ).join("");
+  wrap.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const tag = chip.dataset.tag;
+      const wasSelected = currentEntry.bloatingTiming.includes(tag);
+      currentEntry.bloatingTiming = wasSelected ? [] : [tag];
+      wrap.querySelectorAll(".chip").forEach((c) => c.classList.toggle("selected", !wasSelected && c === chip));
+    });
+  });
+}
+
 function makeDynRow(container, kind, data) {
   const row = document.createElement("div");
   row.className = "dyn-row";
@@ -265,9 +291,11 @@ function collectRows(containerId, kind) {
 }
 
 function renderEntryForm() {
-  const moodVal = currentEntry.mood || 5;
-  $("#moodScale").value = moodVal;
-  $("#moodScaleValue").textContent = moodVal;
+  SCALE_FIELDS.forEach((field) => {
+    const val = currentEntry[field] || 5;
+    $(`#${field}Scale`).value = val;
+    $(`#${field}ScaleValue`).textContent = val;
+  });
   renderMoodTags();
   $("#moodNotes").value = currentEntry.moodNotes || "";
 
@@ -277,6 +305,12 @@ function renderEntryForm() {
   $("#periodToggle").checked = !!currentEntry.period;
   $("#flowLevel").value = currentEntry.flow || "light";
   $("#flowRow").classList.toggle("hidden", !currentEntry.period);
+
+  const bloatingVal = currentEntry.bloating || 0;
+  $("#bloatingScale").value = bloatingVal;
+  $("#bloatingScaleValue").textContent = bloatingVal;
+  renderBloatingTiming();
+  $("#bloatingNotes").value = currentEntry.bloatingNotes || "";
 
   $("#generalNotes").value = currentEntry.generalNotes || "";
 
@@ -311,8 +345,13 @@ async function updateCycleHint() {
 
 // ---------- Entry form wiring ----------
 function wireEntryForm() {
-  $("#moodScale").addEventListener("input", (e) => {
-    $("#moodScaleValue").textContent = e.target.value;
+  SCALE_FIELDS.forEach((field) => {
+    $(`#${field}Scale`).addEventListener("input", (e) => {
+      $(`#${field}ScaleValue`).textContent = e.target.value;
+    });
+  });
+  $("#bloatingScale").addEventListener("input", (e) => {
+    $("#bloatingScaleValue").textContent = e.target.value;
   });
 
   $("#addSubstanceRow").addEventListener("click", () => makeDynRow($("#substanceRows"), "substance", {}));
@@ -327,12 +366,18 @@ function wireEntryForm() {
     const entry = {
       date: currentDate,
       mood: Number($("#moodScale").value),
+      energy: Number($("#energyScale").value),
+      anxiety: Number($("#anxietyScale").value),
+      stress: Number($("#stressScale").value),
       moodTags: Array.from(document.querySelectorAll("#moodTags .chip.selected")).map((c) => c.dataset.tag),
       moodNotes: $("#moodNotes").value.trim(),
       substances: collectRows("#substanceRows", "substance"),
       food: collectRows("#foodRows", "food"),
       period: $("#periodToggle").checked,
       flow: $("#flowLevel").value,
+      bloating: Number($("#bloatingScale").value),
+      bloatingTiming: Array.from(document.querySelectorAll("#bloatingTiming .chip.selected")).map((c) => c.dataset.tag),
+      bloatingNotes: $("#bloatingNotes").value.trim(),
       generalNotes: $("#generalNotes").value.trim(),
       updatedAt: new Date().toISOString()
     };
@@ -347,10 +392,14 @@ function wireEntryForm() {
 function summarize(entry) {
   const parts = [];
   if (entry.mood) parts.push(`mood ${entry.mood}/10`);
+  if (entry.energy) parts.push(`energy ${entry.energy}/10`);
+  if (entry.anxiety) parts.push(`anxiety ${entry.anxiety}/10`);
+  if (entry.stress) parts.push(`stress ${entry.stress}/10`);
   if (entry.moodTags && entry.moodTags.length) parts.push(entry.moodTags.join(", "));
   if (entry.substances && entry.substances.length) parts.push(`${entry.substances.length} substance entr${entry.substances.length === 1 ? "y" : "ies"}`);
   if (entry.food && entry.food.length) parts.push(`${entry.food.length} food entr${entry.food.length === 1 ? "y" : "ies"}`);
   if (entry.period) parts.push(`period (${entry.flow})`);
+  if (entry.bloating) parts.push(`bloating ${entry.bloating}/10${entry.bloatingTiming && entry.bloatingTiming.length ? ` (${entry.bloatingTiming.join(", ")})` : ""}`);
   return parts.join(" · ") || "No details logged";
 }
 
@@ -358,7 +407,7 @@ async function renderHistory(filterText = "") {
   const all = await db.entries.orderBy("date").reverse().toArray();
   const filtered = filterText
     ? all.filter((e) => {
-        const haystack = [e.moodNotes, e.generalNotes, ...(e.substances || []).map((s) => `${s.type} ${s.notes}`), ...(e.food || []).map((f) => `${f.meal} ${f.notes}`)]
+        const haystack = [e.moodNotes, e.generalNotes, e.bloatingNotes, ...(e.substances || []).map((s) => `${s.type} ${s.notes}`), ...(e.food || []).map((f) => `${f.meal} ${f.notes}`)]
           .join(" ")
           .toLowerCase();
         return haystack.includes(filterText.toLowerCase());
@@ -417,16 +466,22 @@ function wireHistory() {
 }
 
 function toCsv(entries) {
-  const header = ["date", "mood", "moodTags", "moodNotes", "substances", "food", "period", "flow", "generalNotes"];
+  const header = ["date", "mood", "energy", "anxiety", "stress", "moodTags", "moodNotes", "substances", "food", "period", "flow", "bloating", "bloatingTiming", "bloatingNotes", "generalNotes"];
   const rows = entries.map((e) => [
     e.date,
     e.mood ?? "",
+    e.energy ?? "",
+    e.anxiety ?? "",
+    e.stress ?? "",
     (e.moodTags || []).join("; "),
     e.moodNotes || "",
     (e.substances || []).map((s) => `${s.type}: ${s.notes}`).join("; "),
     (e.food || []).map((f) => `${f.meal}: ${f.notes}`).join("; "),
     e.period ? "yes" : "no",
     e.period ? e.flow || "" : "",
+    e.bloating ?? "",
+    (e.bloatingTiming || []).join("; "),
+    e.bloatingNotes || "",
     e.generalNotes || ""
   ]);
   const escapeCell = (v) => `"${String(v).replace(/"/g, '""')}"`;

@@ -568,15 +568,17 @@ function escapeHtml(str) {
 }
 
 // ---------- Wearable (Google Health) integration ----------
-// Authorization Code + PKCE flow — no client secret involved, which matters
-// because this app's source lives in a public GitHub repo. Tokens (and only
-// tokens) are saved to the same local IndexedDB everything else uses; no
-// server of ours ever sees them. See PLAN.md / repo README for the Google
-// Cloud project this talks to.
+// Authorization Code + PKCE flow. Google's "Web application" OAuth clients
+// require a client_secret on the token exchange even with PKCE, so that one
+// step is relayed through a tiny stateless Cloudflare Worker that holds the
+// secret (see oauth-relay-worker.js in the repo) — everything else, and all
+// health data, still goes straight from this device to Google or stays
+// local. Tokens are saved to the same local IndexedDB everything else uses.
+// See PLAN.md / repo README for the Google Cloud project this talks to.
 const GOOGLE_CLIENT_ID = "72281476021-puackbiqlbjfujnssit67qs672c583ir.apps.googleusercontent.com";
 const GOOGLE_REDIRECT_URI = "https://aysha-alv.github.io/daily-log/";
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
-const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+const GOOGLE_TOKEN_ENDPOINT = "https://daily-log-oauth-relay.aysha-verdi.workers.dev";
 const GOOGLE_HEALTH_API = "https://health.googleapis.com/v4";
 const GOOGLE_HEALTH_SCOPES = [
   "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",

@@ -288,7 +288,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 /* ---------- Inputs ---------- */
-input[type="text"], input[type="date"], textarea, select {
+input[type="text"], input[type="date"], input[type="number"], textarea, select {
   width: 100%;
   padding: 0.6rem 0.7rem;
   border: 1px solid var(--border);
@@ -300,7 +300,7 @@ input[type="text"], input[type="date"], textarea, select {
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-input[type="text"]:focus, input[type="date"]:focus, textarea:focus, select:focus {
+input[type="text"]:focus, input[type="date"]:focus, input[type="number"]:focus, textarea:focus, select:focus {
   outline: none;
   border-color: var(--primary);
   background: white;
@@ -309,17 +309,38 @@ input[type="text"]:focus, input[type="date"]:focus, textarea:focus, select:focus
 
 textarea { resize: vertical; }
 
+/* ---------- Lifestyle (social / sleep quality / hydration / outdoors) ---------- */
+.lifestyle-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem;
+  margin-top: 0.9rem;
+}
+
+.lifestyle-field label {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+  margin-bottom: 0.3rem;
+}
+
 .dynamic-rows { display: flex; flex-direction: column; gap: 0.55rem; margin-bottom: 0.7rem; }
 
 .dyn-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
   align-items: center;
 }
 
 .dyn-row select,
 .dyn-row input[type="text"] {
-  flex: 1;
+  flex: 1 1 110px;
+}
+
+.dyn-row .row-amount {
+  flex: 1 1 130px;
 }
 
 .dyn-row .remove-row {

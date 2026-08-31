@@ -62,6 +62,27 @@
       </fieldset>
 
       <fieldset class="card">
+        <legend>Lifestyle</legend>
+        <label class="range-label" for="socialScale">Social interaction <span class="scale-value" id="socialScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="socialScale" min="0" max="10" step="1" />
+
+        <label class="range-label" for="sleepQualityScale">Sleep quality <span class="scale-value" id="sleepQualityScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="sleepQualityScale" min="0" max="10" step="1" />
+        <p class="hint">How rested you felt — separate from the hours your wearable logs above.</p>
+
+        <div class="lifestyle-grid">
+          <div class="lifestyle-field">
+            <label for="hydrationInput">Water (cups)</label>
+            <input type="number" id="hydrationInput" min="0" max="30" step="1" inputmode="numeric" placeholder="0" />
+          </div>
+          <div class="lifestyle-field">
+            <label for="outdoorsInput">Outdoors (min)</label>
+            <input type="number" id="outdoorsInput" min="0" max="1440" step="5" inputmode="numeric" placeholder="0" />
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="card">
         <legend>Substances</legend>
         <div id="substanceRows" class="dynamic-rows"></div>
         <button type="button" class="add-row-btn" id="addSubstanceRow">+ Add entry</button>

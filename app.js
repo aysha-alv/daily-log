@@ -13,10 +13,18 @@ db.version(2).stores({
 });
 
 const DEFAULT_MOOD_TAGS = ["Anxious", "Calm", "Tired", "Energized", "Irritable", "Content", "Stressed", "Happy"];
-const DEFAULT_SUBSTANCE_TYPES = ["Caffeine", "Alcohol", "Nicotine"];
+// Starting list of quick-pick substance types — type any custom name into the
+// row itself (it's a plain text field with these as suggestions, not a locked list).
+const DEFAULT_SUBSTANCE_TYPES = [
+  "Caffeine", "Alcohol", "Nicotine", "Cannabis/THC", "CBD",
+  "Prescription medication", "OTC pain reliever", "Antihistamine",
+  "Vitamins/Supplements", "Melatonin", "Energy drink",
+  "Stimulant medication", "Antidepressant", "Benzodiazepine",
+  "Psychedelics", "MDMA", "Cocaine", "Opioid", "Other"
+];
 const BLOATING_TIMINGS = ["Morning", "Afternoon", "Evening", "All day"];
-// Sliders that follow the same 1-10 "how much" pattern, wired generically below.
-const SCALE_FIELDS = ["mood", "energy", "anxiety", "stress"];
+// Sliders that follow the same 0/1-10 "how much" pattern, wired generically below.
+const SCALE_FIELDS = ["mood", "energy", "anxiety", "stress", "social", "sleepQuality"];
 
 // ---------- Small helpers ----------
 const $ = (sel) => document.querySelector(sel);
@@ -47,6 +55,10 @@ function emptyEntry(date) {
     energy: null,
     anxiety: null,
     stress: null,
+    social: null,
+    sleepQuality: null,
+    hydration: null,
+    outdoorsMinutes: null,
     moodTags: [],
     moodNotes: "",
     substances: [],
@@ -273,8 +285,9 @@ function makeDynRow(container, kind, data) {
   row.className = "dyn-row";
   if (kind === "substance") {
     row.innerHTML = `
-      <input type="text" class="row-type" list="substanceTypeOptions" placeholder="Type" value="${escapeHtml(data.type || "")}" />
-      <input type="text" class="row-detail" placeholder="Amount / notes" value="${escapeHtml(data.notes || "")}" />
+      <input type="text" class="row-type" list="substanceTypeOptions" placeholder="Type (or type your own)" value="${escapeHtml(data.type || "")}" />
+      <input type="text" class="row-amount" placeholder="Amount (e.g. 200mg, 2 cups)" value="${escapeHtml(data.amount || "")}" />
+      <input type="text" class="row-detail" placeholder="Notes (optional)" value="${escapeHtml(data.notes || "")}" />
       <button type="button" class="remove-row" aria-label="Remove">&times;</button>`;
   } else {
     row.innerHTML = `
@@ -298,8 +311,13 @@ function collectRows(containerId, kind) {
     .map((row) => {
       const type = row.querySelector(".row-type").value.trim();
       const detail = row.querySelector(".row-detail").value.trim();
+      if (kind === "substance") {
+        const amount = row.querySelector(".row-amount").value.trim();
+        if (!type && !amount && !detail) return null;
+        return { type, amount, notes: detail };
+      }
       if (!type && !detail) return null;
-      return kind === "substance" ? { type, notes: detail } : { meal: type, notes: detail };
+      return { meal: type, notes: detail };
     })
     .filter(Boolean);
 }
@@ -312,6 +330,9 @@ function renderEntryForm() {
   });
   renderMoodTags();
   $("#moodNotes").value = currentEntry.moodNotes || "";
+
+  $("#hydrationInput").value = currentEntry.hydration ?? "";
+  $("#outdoorsInput").value = currentEntry.outdoorsMinutes ?? "";
 
   renderRows("#substanceRows", "substance", currentEntry.substances || []);
   renderRows("#foodRows", "food", currentEntry.food || []);
@@ -379,12 +400,10 @@ function wireEntryForm() {
     e.preventDefault();
     const entry = {
       date: currentDate,
-      mood: Number($("#moodScale").value),
-      energy: Number($("#energyScale").value),
-      anxiety: Number($("#anxietyScale").value),
-      stress: Number($("#stressScale").value),
       moodTags: Array.from(document.querySelectorAll("#moodTags .chip.selected")).map((c) => c.dataset.tag),
       moodNotes: $("#moodNotes").value.trim(),
+      hydration: $("#hydrationInput").value === "" ? null : Number($("#hydrationInput").value),
+      outdoorsMinutes: $("#outdoorsInput").value === "" ? null : Number($("#outdoorsInput").value),
       substances: collectRows("#substanceRows", "substance"),
       food: collectRows("#foodRows", "food"),
       period: $("#periodToggle").checked,
@@ -395,6 +414,9 @@ function wireEntryForm() {
       generalNotes: $("#generalNotes").value.trim(),
       updatedAt: new Date().toISOString()
     };
+    SCALE_FIELDS.forEach((field) => {
+      entry[field] = Number($(`#${field}Scale`).value);
+    });
     await db.entries.put(entry);
     currentEntry = entry;
     $("#saveStatus").textContent = `Saved ${niceDate(currentDate)}.`;
@@ -409,8 +431,14 @@ function summarize(entry) {
   if (entry.energy) parts.push(`energy ${entry.energy}/10`);
   if (entry.anxiety) parts.push(`anxiety ${entry.anxiety}/10`);
   if (entry.stress) parts.push(`stress ${entry.stress}/10`);
+  if (entry.social) parts.push(`social ${entry.social}/10`);
+  if (entry.sleepQuality) parts.push(`sleep quality ${entry.sleepQuality}/10`);
+  if (entry.hydration != null) parts.push(`${entry.hydration} cup${entry.hydration === 1 ? "" : "s"} water`);
+  if (entry.outdoorsMinutes != null) parts.push(`${entry.outdoorsMinutes} min outdoors`);
   if (entry.moodTags && entry.moodTags.length) parts.push(entry.moodTags.join(", "));
-  if (entry.substances && entry.substances.length) parts.push(`${entry.substances.length} substance entr${entry.substances.length === 1 ? "y" : "ies"}`);
+  if (entry.substances && entry.substances.length) {
+    parts.push(entry.substances.map((s) => `${s.type}${s.amount ? ` (${s.amount})` : ""}`).join(", "));
+  }
   if (entry.food && entry.food.length) parts.push(`${entry.food.length} food entr${entry.food.length === 1 ? "y" : "ies"}`);
   if (entry.period) parts.push(`period (${entry.flow})`);
   if (entry.bloating) parts.push(`bloating ${entry.bloating}/10${entry.bloatingTiming && entry.bloatingTiming.length ? ` (${entry.bloatingTiming.join(", ")})` : ""}`);
@@ -421,7 +449,11 @@ async function renderHistory(filterText = "") {
   const all = await db.entries.orderBy("date").reverse().toArray();
   const filtered = filterText
     ? all.filter((e) => {
-        const haystack = [e.moodNotes, e.generalNotes, e.bloatingNotes, ...(e.substances || []).map((s) => `${s.type} ${s.notes}`), ...(e.food || []).map((f) => `${f.meal} ${f.notes}`)]
+        const haystack = [
+          e.moodNotes, e.generalNotes, e.bloatingNotes,
+          ...(e.substances || []).map((s) => `${s.type} ${s.amount || ""} ${s.notes}`),
+          ...(e.food || []).map((f) => `${f.meal} ${f.notes}`)
+        ]
           .join(" ")
           .toLowerCase();
         return haystack.includes(filterText.toLowerCase());
@@ -483,7 +515,8 @@ async function toCsv(entries) {
   const wearableRows = await db.wearableDays.toArray();
   const wearableByDate = Object.fromEntries(wearableRows.map((w) => [w.date, w]));
   const header = [
-    "date", "mood", "energy", "anxiety", "stress", "moodTags", "moodNotes", "substances", "food",
+    "date", "mood", "energy", "anxiety", "stress", "social", "sleepQuality", "hydrationCups", "outdoorsMinutes",
+    "moodTags", "moodNotes", "substances", "food",
     "period", "flow", "bloating", "bloatingTiming", "bloatingNotes", "generalNotes",
     "wearableSteps", "wearableSleepHours", "wearableRestingHR"
   ];
@@ -495,9 +528,13 @@ async function toCsv(entries) {
       e.energy ?? "",
       e.anxiety ?? "",
       e.stress ?? "",
+      e.social ?? "",
+      e.sleepQuality ?? "",
+      e.hydration ?? "",
+      e.outdoorsMinutes ?? "",
       (e.moodTags || []).join("; "),
       e.moodNotes || "",
-      (e.substances || []).map((s) => `${s.type}: ${s.notes}`).join("; "),
+      (e.substances || []).map((s) => `${s.type}${s.amount ? " " + s.amount : ""}: ${s.notes}`).join("; "),
       (e.food || []).map((f) => `${f.meal}: ${f.notes}`).join("; "),
       e.period ? "yes" : "no",
       e.period ? e.flow || "" : "",

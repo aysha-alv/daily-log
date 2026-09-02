@@ -126,6 +126,23 @@ async function saveSubstanceTypes() {
   await db.settings.put({ key: "substanceTypes", value: substanceTypes });
 }
 
+// Moves a substance type to the front of the list (adding it if it's new),
+// so the datalist dropdown always offers your most recently logged
+// substances first. Matching is case-insensitive to avoid "Caffeine" and
+// "caffeine" drifting into separate entries; the first-seen casing wins.
+// Returns true if the in-memory list actually changed (caller decides
+// whether that's worth persisting).
+function touchSubstanceType(rawType) {
+  const trimmed = rawType.trim();
+  if (!trimmed) return false;
+  const idx = substanceTypes.findIndex((t) => t.toLowerCase() === trimmed.toLowerCase());
+  if (idx === 0) return false;
+  const value = idx > -1 ? substanceTypes[idx] : trimmed;
+  if (idx > -1) substanceTypes.splice(idx, 1);
+  substanceTypes.unshift(value);
+  return true;
+}
+
 function buildDatalist() {
   let dl = document.getElementById("substanceTypeOptions");
   if (!dl) {
@@ -331,7 +348,9 @@ function renderEntryForm() {
   renderMoodTags();
   $("#moodNotes").value = currentEntry.moodNotes || "";
 
-  $("#hydrationInput").value = currentEntry.hydration ?? "";
+  const hydrationVal = currentEntry.hydration || 0;
+  $("#hydrationScale").value = hydrationVal;
+  $("#hydrationScaleValue").textContent = hydrationVal;
   $("#outdoorsInput").value = currentEntry.outdoorsMinutes ?? "";
 
   renderRows("#substanceRows", "substance", currentEntry.substances || []);
@@ -388,6 +407,9 @@ function wireEntryForm() {
   $("#bloatingScale").addEventListener("input", (e) => {
     $("#bloatingScaleValue").textContent = e.target.value;
   });
+  $("#hydrationScale").addEventListener("input", (e) => {
+    $("#hydrationScaleValue").textContent = e.target.value;
+  });
 
   $("#addSubstanceRow").addEventListener("click", () => makeDynRow($("#substanceRows"), "substance", {}));
   $("#addFoodRow").addEventListener("click", () => makeDynRow($("#foodRows"), "food", {}));
@@ -402,7 +424,7 @@ function wireEntryForm() {
       date: currentDate,
       moodTags: Array.from(document.querySelectorAll("#moodTags .chip.selected")).map((c) => c.dataset.tag),
       moodNotes: $("#moodNotes").value.trim(),
-      hydration: $("#hydrationInput").value === "" ? null : Number($("#hydrationInput").value),
+      hydration: Number($("#hydrationScale").value),
       outdoorsMinutes: $("#outdoorsInput").value === "" ? null : Number($("#outdoorsInput").value),
       substances: collectRows("#substanceRows", "substance"),
       food: collectRows("#foodRows", "food"),
@@ -419,6 +441,21 @@ function wireEntryForm() {
     });
     await db.entries.put(entry);
     currentEntry = entry;
+
+    // Remember any substance typed in that isn't already in the list, and
+    // bump whatever was used (new or existing) to the front, so the
+    // dropdown naturally surfaces your most recently logged substances
+    // first without you having to manage it under Settings.
+    let substanceTypesChanged = false;
+    entry.substances.forEach((s) => {
+      if (s.type && touchSubstanceType(s.type)) substanceTypesChanged = true;
+    });
+    if (substanceTypesChanged) {
+      await saveSubstanceTypes();
+      renderSettingsLists();
+      buildDatalist();
+    }
+
     $("#saveStatus").textContent = `Saved ${niceDate(currentDate)}.`;
     updateCycleHint();
   });
@@ -1310,17 +1347,24 @@ async function renderWearableToday() {
     statusEl.textContent = lastSyncRow ? `Synced ${new Date(lastSyncRow.value).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "";
   }
   const row = await db.wearableDays.get(currentDate);
-  if (!row || (row.steps == null && row.sleepMinutes == null && row.restingHeartRate == null)) {
+  const parts = [];
+  if (row) {
+    if (row.steps != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.steps).toLocaleString()}</span><span class="w-label">steps</span></div>`);
+    if (row.sleepMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${(row.sleepMinutes / 60).toFixed(1)}h</span><span class="w-label">sleep</span></div>`);
+    if (row.restingHeartRate != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.restingHeartRate)}</span><span class="w-label">resting HR</span></div>`);
+    if (row.activeZoneMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.activeZoneMinutes)}</span><span class="w-label">active zone min</span></div>`);
+    if (row.activeCalories != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.activeCalories)}</span><span class="w-label">active cal</span></div>`);
+    if (row.oxygenSaturationAvg != null) parts.push(`<div class="wearable-stat"><span class="w-value">${row.oxygenSaturationAvg.toFixed(1)}%</span><span class="w-label">SpO2</span></div>`);
+  }
+  // This gate used to only check steps/sleep/restingHR, so a day with real
+  // data in any of the other ~15 synced fields (active zone minutes, SpO2,
+  // distance, exercise...) but nulls in just those three still showed "no
+  // data" — checking parts.length instead means it only says that when the
+  // day genuinely has nothing at all.
+  if (parts.length === 0) {
     card.innerHTML = `<p class="hint">No wearable data synced for this day yet.</p>`;
     return;
   }
-  const parts = [];
-  if (row.steps != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.steps).toLocaleString()}</span><span class="w-label">steps</span></div>`);
-  if (row.sleepMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${(row.sleepMinutes / 60).toFixed(1)}h</span><span class="w-label">sleep</span></div>`);
-  if (row.restingHeartRate != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.restingHeartRate)}</span><span class="w-label">resting HR</span></div>`);
-  if (row.activeZoneMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.activeZoneMinutes)}</span><span class="w-label">active zone min</span></div>`);
-  if (row.activeCalories != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.activeCalories)}</span><span class="w-label">active cal</span></div>`);
-  if (row.oxygenSaturationAvg != null) parts.push(`<div class="wearable-stat"><span class="w-value">${row.oxygenSaturationAvg.toFixed(1)}%</span><span class="w-label">SpO2</span></div>`);
   // Everything else this syncs (distance, HR zones, exercise sessions,
   // HRV, respiratory rate, skin temp, VO2 max...) doesn't crowd this card —
   // it's all in the CSV/JSON export on the History tab for later analysis.

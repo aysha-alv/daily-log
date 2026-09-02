@@ -70,11 +70,10 @@
         <input type="range" class="scale-input" id="sleepQualityScale" min="0" max="10" step="1" />
         <p class="hint">How rested you felt — separate from the hours your wearable logs above.</p>
 
+        <label class="range-label" for="hydrationScale">Water (cups) <span class="scale-value" id="hydrationScaleValue">—</span></label>
+        <input type="range" class="scale-input" id="hydrationScale" min="0" max="16" step="1" />
+
         <div class="lifestyle-grid">
-          <div class="lifestyle-field">
-            <label for="hydrationInput">Water (cups)</label>
-            <input type="number" id="hydrationInput" min="0" max="30" step="1" inputmode="numeric" placeholder="0" />
-          </div>
           <div class="lifestyle-field">
             <label for="outdoorsInput">Outdoors (min)</label>
             <input type="number" id="outdoorsInput" min="0" max="1440" step="5" inputmode="numeric" placeholder="0" />
@@ -86,7 +85,7 @@
         <legend>Substances</legend>
         <div id="substanceRows" class="dynamic-rows"></div>
         <button type="button" class="add-row-btn" id="addSubstanceRow">+ Add entry</button>
-        <p class="hint">Manage the types in the list under Settings.</p>
+        <p class="hint">Pick from the dropdown or type a new one — new ones are remembered for next time, with your most recent picks listed first. Manage or remove types under Settings.</p>
       </fieldset>
 
       <fieldset class="card">

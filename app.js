@@ -817,6 +817,13 @@ async function syncWearableData() {
 
   const end = todayStr();
   const start = addDays(end, -WEARABLE_SYNC_DAYS);
+  // Google's ranges are closed-open (end is exclusive), so a query ending
+  // "today" would silently omit all of today — no steps-so-far, no sleep
+  // session that ended this morning, no resting-HR estimate computed from
+  // last night. Push the query boundary one day past what we display so
+  // today's partial data comes through instead of showing as unsynced
+  // until tomorrow.
+  const queryEnd = addDays(end, 1);
   const byDate = {};
   const addRaw = (date, dataType, point) => {
     byDate[date] = byDate[date] || { date, raw: {} };
@@ -824,7 +831,7 @@ async function syncWearableData() {
   };
 
   try {
-    const points = await fetchDailyRollup(token, "steps", start, end);
+    const points = await fetchDailyRollup(token, "steps", start, queryEnd);
     points.forEach((point) => {
       const date = civilDateToStr(point.civilStartTime);
       if (!date) return;
@@ -837,7 +844,7 @@ async function syncWearableData() {
   }
 
   try {
-    const filter = `sleep.interval.civil_end_time >= "${start}" AND sleep.interval.civil_end_time < "${end}"`;
+    const filter = `sleep.interval.civil_end_time >= "${start}" AND sleep.interval.civil_end_time < "${queryEnd}"`;
     const points = await fetchDataPointsList(token, "sleep", filter);
     points.forEach((point) => {
       const interval = point.sleep && point.sleep.interval;
@@ -855,7 +862,7 @@ async function syncWearableData() {
   }
 
   try {
-    const filter = `daily_resting_heart_rate.date >= "${start}" AND daily_resting_heart_rate.date < "${end}"`;
+    const filter = `daily_resting_heart_rate.date >= "${start}" AND daily_resting_heart_rate.date < "${queryEnd}"`;
     const points = await fetchDataPointsList(token, "daily-resting-heart-rate", filter);
     points.forEach((point) => {
       const summary = point.dailyRestingHeartRate;

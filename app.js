@@ -501,8 +501,9 @@ function wireHistory() {
   });
 
   $("#exportJson").addEventListener("click", async () => {
-    const all = await db.entries.orderBy("date").toArray();
-    downloadFile(JSON.stringify(all, null, 2), "daily-log-export.json", "application/json");
+    const entries = await db.entries.orderBy("date").toArray();
+    const wearableDays = await db.wearableDays.orderBy("date").toArray();
+    downloadFile(JSON.stringify({ entries, wearableDays }, null, 2), "daily-log-export.json", "application/json");
   });
 
   $("#exportCsv").addEventListener("click", async () => {
@@ -514,16 +515,33 @@ function wireHistory() {
 async function toCsv(entries) {
   const wearableRows = await db.wearableDays.toArray();
   const wearableByDate = Object.fromEntries(wearableRows.map((w) => [w.date, w]));
+  // Union of every date that has either a mood entry or wearable data, so
+  // days with only wearable data (nothing logged manually) still get a row —
+  // otherwise they'd silently vanish from a modeling export.
+  const allDates = Array.from(new Set([...entries.map((e) => e.date), ...wearableRows.map((w) => w.date)])).sort();
+  const entryByDate = Object.fromEntries(entries.map((e) => [e.date, e]));
+
   const header = [
     "date", "mood", "energy", "anxiety", "stress", "social", "sleepQuality", "hydrationCups", "outdoorsMinutes",
     "moodTags", "moodNotes", "substances", "food",
     "period", "flow", "bloating", "bloatingTiming", "bloatingNotes", "generalNotes",
-    "wearableSteps", "wearableSleepHours", "wearableRestingHR"
+    "wearableSteps", "wearableSleepHours", "wearableRestingHR",
+    "wearableDistanceMeters", "wearableFloors", "wearableActiveZoneMinutes", "wearableAzmBreakdown",
+    "wearableActiveMinutes", "wearableActiveMinutesBreakdown", "wearableHrZoneMinutes", "wearableHrZoneBreakdown",
+    "wearableSedentaryMinutes", "wearableActiveCalories", "wearableBasalCalories",
+    "wearableOxygenSaturationAvg", "wearableRespiratoryRate", "wearableHrvMs", "wearableHrvNonRemBpm",
+    "wearableSkinTempCelsius", "wearableVo2Max", "wearableCardioFitnessLevel",
+    "wearableHeartRateMin", "wearableHeartRateMax", "wearableHeartRateAvg", "wearableHeartRateSampleCount",
+    "wearableExerciseCount", "wearableExerciseMinutes", "wearableExerciseCalories",
+    "wearableWeightGrams", "wearableHeightMillimeters", "wearableBodyFatPct", "wearableBloodGlucoseMgDl",
+    "wearableCoreBodyTempCelsius", "wearableIrregularRhythmAlerts", "wearableEcgReadingCount"
   ];
-  const rows = entries.map((e) => {
-    const w = wearableByDate[e.date] || {};
+  const rows = allDates.map((date) => {
+    const e = entryByDate[date] || {};
+    const w = wearableByDate[date] || {};
+    const exercises = w.exercises || [];
     return [
-      e.date,
+      date,
       e.mood ?? "",
       e.energy ?? "",
       e.anxiety ?? "",
@@ -536,7 +554,7 @@ async function toCsv(entries) {
       e.moodNotes || "",
       (e.substances || []).map((s) => `${s.type}${s.amount ? " " + s.amount : ""}: ${s.notes}`).join("; "),
       (e.food || []).map((f) => `${f.meal}: ${f.notes}`).join("; "),
-      e.period ? "yes" : "no",
+      e.period ? "yes" : e.period === false ? "no" : "",
       e.period ? e.flow || "" : "",
       e.bloating ?? "",
       (e.bloatingTiming || []).join("; "),
@@ -544,7 +562,39 @@ async function toCsv(entries) {
       e.generalNotes || "",
       w.steps ?? "",
       w.sleepMinutes != null ? (w.sleepMinutes / 60).toFixed(1) : "",
-      w.restingHeartRate ?? ""
+      w.restingHeartRate ?? "",
+      w.distanceMeters ?? "",
+      w.floors ?? "",
+      w.activeZoneMinutes ?? "",
+      w.azmBreakdown ? JSON.stringify(w.azmBreakdown) : "",
+      w.activeMinutes ?? "",
+      w.activeMinutesBreakdown ? JSON.stringify(w.activeMinutesBreakdown) : "",
+      w.hrZoneMinutes ?? "",
+      w.hrZoneBreakdown ? JSON.stringify(w.hrZoneBreakdown) : "",
+      w.sedentaryMinutes ?? "",
+      w.activeCalories ?? "",
+      w.basalCalories ?? "",
+      w.oxygenSaturationAvg ?? "",
+      w.respiratoryRate ?? "",
+      w.hrvMs ?? "",
+      w.hrvNonRemBpm ?? "",
+      w.skinTempCelsius ?? "",
+      w.vo2Max ?? "",
+      w.cardioFitnessLevel ?? "",
+      w.heartRateMin ?? "",
+      w.heartRateMax ?? "",
+      w.heartRateAvg ?? "",
+      w.heartRateSampleCount ?? "",
+      exercises.length || "",
+      exercises.length ? exercises.reduce((sum, x) => sum + (x.durationMinutes || 0), 0) : "",
+      exercises.length ? exercises.reduce((sum, x) => sum + (x.calories || 0), 0) : "",
+      w.weightGrams ?? "",
+      w.heightMillimeters ?? "",
+      w.bodyFatPct ?? "",
+      w.bloodGlucoseMgDl ?? "",
+      w.coreBodyTempCelsius ?? "",
+      w.irregularRhythmAlerts ?? "",
+      (w.ecgReadings || []).length || ""
     ];
   });
   const escapeCell = (v) => `"${String(v).replace(/"/g, '""')}"`;
@@ -583,11 +633,37 @@ const GOOGLE_HEALTH_API = "https://health.googleapis.com/v4";
 const GOOGLE_HEALTH_SCOPES = [
   "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
   "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
-  "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly"
+  "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
+  "https://www.googleapis.com/auth/googlehealth.ecg.readonly",
+  "https://www.googleapis.com/auth/googlehealth.irn.readonly",
+  "https://www.googleapis.com/auth/googlehealth.location.readonly"
 ].join(" ");
-// Kebab-case Google Health data types pulled on every sync.
-const WEARABLE_DATA_TYPES = ["steps", "sleep", "daily-resting-heart-rate"];
+// Every Google Health data type we know how to read, pulled on every sync.
+// A handful of categories (period/ovulation tracking, nutrition, food, mood,
+// symptoms) are write-only in Google's API for privacy reasons — no app can
+// read them back, so they're intentionally left out; nothing we build can
+// change that. ecg/irregular-rhythm/exercise-GPS need scopes that only take
+// effect once the user reconnects (see GOOGLE_HEALTH_SCOPES above) — until
+// then Google returns 403 for those specific types and sync just treats
+// them as "not available yet" rather than an error.
+const WEARABLE_DATA_TYPES = [
+  "steps", "sleep", "daily-resting-heart-rate",
+  "distance", "floors", "active-zone-minutes", "active-minutes", "active-energy-burned",
+  "time-in-heart-rate-zone", "sedentary-period", "basal-energy-burned",
+  "exercise", "heart-rate",
+  "daily-oxygen-saturation", "daily-respiratory-rate",
+  "daily-heart-rate-variability", "daily-sleep-temperature-derivations",
+  "daily-vo2-max", "weight", "height", "body-fat", "blood-glucose",
+  "core-body-temperature", "electrocardiogram", "irregular-rhythm-notification"
+];
 const WEARABLE_SYNC_DAYS = 14; // how many days back each sync re-checks
+// Continuous heart rate can arrive extremely dense (Fitbit devices have been
+// seen sending a reading every few seconds), so backfilling the full
+// WEARABLE_SYNC_DAYS window for it every sync would mean tens of thousands
+// of points and a very slow sync. It's fetched with its own short window
+// instead — good enough to keep today and the last couple of days current,
+// while every other signal still gets the full history.
+const HEART_RATE_SYNC_DAYS = 3;
 const BACKGROUND_SYNC_MIN_GAP_MS = 6 * 60 * 60 * 1000; // don't auto-sync more than every 6h
 
 function randomBytes(len) {
@@ -801,12 +877,64 @@ async function fetchDataPointsList(token, dataType, filter) {
   return json.dataPoints || [];
 }
 
-// Pulls each data type's data for the sync window and stores whatever
-// numbers it can find per calendar day, alongside the raw response. Only
-// "steps" actually supports the dailyRollUp action Google's API implies is
-// universal — "sleep" and "daily-resting-heart-rate" are list-only, and
-// sleep in particular is filtered (and dated) by when a session *ends*,
-// not starts, since that's the morning you'd credit last night's sleep to.
+// Same as fetchDataPointsList, but follows nextPageToken until it runs out
+// (or maxPages does) instead of returning just the first page. High-volume
+// types like heart-rate need this to get more than the first ~100 points.
+async function fetchDataPointsAllPages(token, dataType, filter, maxPages = 10) {
+  let all = [];
+  let pageToken = "";
+  for (let i = 0; i < maxPages; i++) {
+    const params = { filter, pageSize: "1000" };
+    if (pageToken) params.pageToken = pageToken;
+    const url = `${GOOGLE_HEALTH_API}/users/me/dataTypes/${dataType}/dataPoints?${new URLSearchParams(params)}`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(json.error?.message || `HTTP ${res.status}`), { body: json });
+    all = all.concat(json.dataPoints || []);
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  return all;
+}
+
+// Google's rollup response wraps the number for a "...Sum" style field, but
+// which field varies by data type ("countSum", "kcalSum", "millimetersSum"...).
+// Rather than hardcode every suffix, just take the first numeric-looking
+// "*Sum" (or "*Average") property found on the value object.
+function extractSumValue(valueObj) {
+  if (!valueObj || typeof valueObj !== "object") return null;
+  for (const [key, v] of Object.entries(valueObj)) {
+    if (!/(Sum|Average)$/.test(key)) continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+// "6900s" -> 6900. Google encodes durations as a seconds-suffixed string.
+function parseDurationSeconds(str) {
+  if (!str) return 0;
+  const n = parseFloat(str);
+  return Number.isFinite(n) ? n : 0;
+}
+function toNumber(v) {
+  if (v == null) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Pulls every WEARABLE_DATA_TYPES signal for the sync window and stores
+// whatever it can find per calendar day, alongside the raw response for
+// full-fidelity export later. Google's API isn't uniform across types:
+// some support the dailyRollUp action (steps, distance, floors...), some
+// are already-daily summaries Google computes for us ("Daily*" types,
+// list-only), some are session/event data dated by start time (exercise,
+// ECG) or — for sleep specifically — by *end* time, since that's the
+// morning you'd credit last night's sleep to, and some are point-in-time
+// samples (heart rate, weight) aggregated here into daily stats. Each
+// block below is independent and wrapped in its own try/catch, so one
+// data type erroring (including a 403 for a scope not granted yet) never
+// stops the rest of the sync.
 async function syncWearableData() {
   const token = await getValidAccessToken();
   if (!token) {
@@ -824,12 +952,30 @@ async function syncWearableData() {
   // today's partial data comes through instead of showing as unsynced
   // until tomorrow.
   const queryEnd = addDays(end, 1);
+  // dailyRollUp caps how many days a single request can cover, and the cap
+  // is stricter than 14 for some data types (INVALID_ROLLUP_QUERY_DURATION
+  // at exactly 14 back + 1 forward = 15 days). One day shorter satisfies all
+  // of them without a noticeable loss of history.
+  const rollupStart = addDays(end, -(WEARABLE_SYNC_DAYS - 1));
+  const heartRateStart = addDays(end, -HEART_RATE_SYNC_DAYS);
+
   const byDate = {};
+  const ensureDay = (date) => (byDate[date] = byDate[date] || { date, raw: {} });
+  // Some types have at most one point per day (steps, sleep); others can
+  // have many (exercise sessions, ECG readings) — keep every raw point
+  // rather than overwriting, so nothing is silently dropped from the export.
   const addRaw = (date, dataType, point) => {
-    byDate[date] = byDate[date] || { date, raw: {} };
-    byDate[date].raw[dataType] = point;
+    const day = ensureDay(date);
+    (day.raw[dataType] = day.raw[dataType] || []).push(point);
+  };
+  const warn = (dataType, err) => {
+    // A 403 here just means this sync's token doesn't have the scope this
+    // type needs yet (e.g. ECG/IRN before reconnecting) — not a real error.
+    if (err && err.status === 403) return;
+    console.warn(`Google Health "${dataType}" sync error:`, err);
   };
 
+  // ---- steps (rollup) ----
   try {
     const points = await fetchDailyRollup(token, "steps", start, queryEnd);
     points.forEach((point) => {
@@ -837,12 +983,13 @@ async function syncWearableData() {
       if (!date) return;
       addRaw(date, "steps", point);
       const value = extractRollupValue(point, "steps");
-      if (value != null) byDate[date].steps = value;
+      if (value != null) ensureDay(date).steps = value;
     });
   } catch (err) {
-    console.warn('Google Health "steps" sync error:', err);
+    warn("steps", err);
   }
 
+  // ---- sleep (session, dated by when it ends) ----
   try {
     const filter = `sleep.interval.civil_end_time >= "${start}" AND sleep.interval.civil_end_time < "${queryEnd}"`;
     const points = await fetchDataPointsList(token, "sleep", filter);
@@ -854,27 +1001,237 @@ async function syncWearableData() {
       addRaw(date, "sleep", point);
       const minutes = Math.round((Date.parse(interval.endTime) - Date.parse(interval.startTime)) / 60000);
       if (Number.isFinite(minutes) && minutes > 0) {
-        byDate[date].sleepMinutes = (byDate[date].sleepMinutes || 0) + minutes;
+        const day = ensureDay(date);
+        day.sleepMinutes = (day.sleepMinutes || 0) + minutes;
       }
     });
   } catch (err) {
-    console.warn('Google Health "sleep" sync error:', err);
+    warn("sleep", err);
   }
 
+  // ---- simple "Daily*" summaries: one point per day already computed by
+  // Google, just pull the field(s) we want off it. ----
+  const dailySummaryTypes = [
+    ["daily-resting-heart-rate", "dailyRestingHeartRate", (v, day) => { day.restingHeartRate = toNumber(v.beatsPerMinute); }],
+    ["daily-oxygen-saturation", "dailyOxygenSaturation", (v, day) => {
+      day.oxygenSaturationAvg = toNumber(v.averagePercentage);
+      day.oxygenSaturationLower = toNumber(v.lowerBoundPercentage);
+      day.oxygenSaturationUpper = toNumber(v.upperBoundPercentage);
+    }],
+    ["daily-respiratory-rate", "dailyRespiratoryRate", (v, day) => { day.respiratoryRate = toNumber(v.breathsPerMinute); }],
+    ["daily-heart-rate-variability", "dailyHeartRateVariability", (v, day) => {
+      day.hrvMs = toNumber(v.averageHeartRateVariabilityMilliseconds);
+      day.hrvNonRemBpm = toNumber(v.nonRemHeartRateBeatsPerMinute);
+    }],
+    ["daily-sleep-temperature-derivations", "dailySleepTemperatureDerivations", (v, day) => {
+      day.skinTempCelsius = toNumber(v.nightlyTemperatureCelsius);
+    }],
+    ["daily-vo2-max", "dailyVo2Max", (v, day) => {
+      day.vo2Max = toNumber(v.vo2Max);
+      day.cardioFitnessLevel = v.cardioFitnessLevel || null;
+    }]
+  ];
+  for (const [dataType, field, apply] of dailySummaryTypes) {
+    try {
+      const snakeField = field.replace(/([A-Z])/g, "_$1").toLowerCase();
+      const filter = `${snakeField}.date >= "${start}" AND ${snakeField}.date < "${queryEnd}"`;
+      const points = await fetchDataPointsList(token, dataType, filter);
+      points.forEach((point) => {
+        const value = point[field];
+        if (!value) return;
+        const date = civilDateToStr(value.date);
+        if (!date) return;
+        addRaw(date, dataType, point);
+        apply(value, ensureDay(date));
+      });
+    } catch (err) {
+      warn(dataType, err);
+    }
+  }
+
+  // ---- cumulative daily totals via dailyRollUp (same shape as steps) ----
+  const rollupTypes = [
+    ["distance", (v, day) => { const mm = extractSumValue(v); if (mm != null) day.distanceMeters = mm / 1000; }],
+    ["floors", (v, day) => { const n = extractSumValue(v); if (n != null) day.floors = n; }],
+    ["active-energy-burned", (v, day) => { const n = extractSumValue(v); if (n != null) day.activeCalories = n; }],
+    ["sedentary-period", (v, day) => { day.sedentaryMinutes = Math.round(parseDurationSeconds(v.durationSum) / 60); }],
+    ["active-zone-minutes", (v, day) => {
+      const cardio = toNumber(v.sumInCardioHeartZone) || 0;
+      const peak = toNumber(v.sumInPeakHeartZone) || 0;
+      const fatBurn = toNumber(v.sumInFatBurnHeartZone) || 0;
+      day.activeZoneMinutes = cardio + peak + fatBurn;
+      day.azmBreakdown = { cardio, peak, fatBurn };
+    }],
+    ["active-minutes", (v, day) => {
+      const levels = v.activeMinutesRollupByActivityLevel || [];
+      const breakdown = {};
+      let total = 0;
+      levels.forEach((l) => { const n = toNumber(l.activeMinutesSum) || 0; breakdown[l.activityLevel] = n; total += n; });
+      day.activeMinutes = total;
+      day.activeMinutesBreakdown = breakdown;
+    }],
+    ["time-in-heart-rate-zone", (v, day) => {
+      const zones = v.timeInHeartRateZones || [];
+      const breakdown = {};
+      let totalMinutes = 0;
+      zones.forEach((z) => { const mins = Math.round(parseDurationSeconds(z.duration) / 60); breakdown[z.heartRateZone] = mins; totalMinutes += mins; });
+      day.hrZoneMinutes = totalMinutes;
+      day.hrZoneBreakdown = breakdown;
+    }]
+  ];
+  for (const [dataType, apply] of rollupTypes) {
+    try {
+      const points = await fetchDailyRollup(token, dataType, rollupStart, queryEnd);
+      const camelField = camelCase(dataType);
+      points.forEach((point) => {
+        const date = civilDateToStr(point.civilStartTime);
+        if (!date) return;
+        addRaw(date, dataType, point);
+        const value = point[camelField];
+        if (value) apply(value, ensureDay(date));
+      });
+    } catch (err) {
+      warn(dataType, err);
+    }
+  }
+
+  // ---- basal-energy-burned: same shape as the rollup types above, but
+  // Google doesn't support dailyRollUp for it — sum the interval points
+  // ourselves instead. ----
   try {
-    const filter = `daily_resting_heart_rate.date >= "${start}" AND daily_resting_heart_rate.date < "${queryEnd}"`;
-    const points = await fetchDataPointsList(token, "daily-resting-heart-rate", filter);
+    const filter = `basal_energy_burned.interval.civil_start_time >= "${start}" AND basal_energy_burned.interval.civil_start_time < "${queryEnd}"`;
+    const points = await fetchDataPointsList(token, "basal-energy-burned", filter);
     points.forEach((point) => {
-      const summary = point.dailyRestingHeartRate;
-      if (!summary) return;
-      const date = civilDateToStr(summary.date);
+      const interval = point.basalEnergyBurned && point.basalEnergyBurned.interval;
+      if (!interval || !interval.startTime) return;
+      const date = isoWithOffsetToDateStr(interval.startTime, interval.startUtcOffset);
       if (!date) return;
-      addRaw(date, "daily-resting-heart-rate", point);
-      const value = extractRollupValue({ dailyRestingHeartRate: summary }, "daily-resting-heart-rate");
-      if (value != null) byDate[date].restingHeartRate = value;
+      addRaw(date, "basal-energy-burned", point);
+      const kcal = toNumber(point.basalEnergyBurned.kcal);
+      if (kcal != null) {
+        const day = ensureDay(date);
+        day.basalCalories = (day.basalCalories || 0) + kcal;
+      }
     });
   } catch (err) {
-    console.warn('Google Health "daily-resting-heart-rate" sync error:', err);
+    warn("basal-energy-burned", err);
+  }
+
+  // ---- exercise sessions ----
+  try {
+    const filter = `exercise.interval.civil_start_time >= "${start}" AND exercise.interval.civil_start_time < "${queryEnd}"`;
+    const points = await fetchDataPointsAllPages(token, "exercise", filter, 5);
+    points.forEach((point) => {
+      const interval = point.exercise && point.exercise.interval;
+      if (!interval || !interval.startTime) return;
+      const date = isoWithOffsetToDateStr(interval.startTime, interval.startUtcOffset);
+      if (!date) return;
+      addRaw(date, "exercise", point);
+      const day = ensureDay(date);
+      day.exercises = day.exercises || [];
+      const summary = point.exercise.metricsSummary || {};
+      day.exercises.push({
+        type: point.exercise.exerciseType || null,
+        startTime: interval.startTime,
+        endTime: interval.endTime,
+        durationMinutes: interval.endTime ? Math.round((Date.parse(interval.endTime) - Date.parse(interval.startTime)) / 60000) : null,
+        calories: toNumber(summary.caloriesKcal),
+        avgHeartRate: toNumber(summary.averageHeartRateBeatsPerMinute)
+      });
+    });
+  } catch (err) {
+    warn("exercise", err);
+  }
+
+  // ---- irregular rhythm notifications & ECG (need reconnect for scope) ----
+  try {
+    const filter = `irregular_rhythm_notification.interval.civil_start_time >= "${start}" AND irregular_rhythm_notification.interval.civil_start_time < "${queryEnd}"`;
+    const points = await fetchDataPointsList(token, "irregular-rhythm-notification", filter);
+    points.forEach((point) => {
+      const interval = point.irregularRhythmNotification && point.irregularRhythmNotification.interval;
+      if (!interval || !interval.startTime) return;
+      const date = isoWithOffsetToDateStr(interval.startTime, interval.startUtcOffset);
+      if (!date) return;
+      addRaw(date, "irregular-rhythm-notification", point);
+      const day = ensureDay(date);
+      day.irregularRhythmAlerts = (day.irregularRhythmAlerts || 0) + 1;
+    });
+  } catch (err) {
+    warn("irregular-rhythm-notification", err);
+  }
+  try {
+    const filter = `electrocardiogram.interval.civil_start_time >= "${start}" AND electrocardiogram.interval.civil_start_time < "${queryEnd}"`;
+    const points = await fetchDataPointsList(token, "electrocardiogram", filter);
+    points.forEach((point) => {
+      const interval = point.electrocardiogram && point.electrocardiogram.interval;
+      if (!interval || !interval.startTime) return;
+      const date = isoWithOffsetToDateStr(interval.startTime, interval.startUtcOffset);
+      if (!date) return;
+      addRaw(date, "electrocardiogram", point);
+      const day = ensureDay(date);
+      day.ecgReadings = day.ecgReadings || [];
+      day.ecgReadings.push({
+        time: interval.startTime,
+        classification: point.electrocardiogram.resultClassification || null,
+        avgBpm: toNumber(point.electrocardiogram.beatsPerMinuteAvg)
+      });
+    });
+  } catch (err) {
+    warn("electrocardiogram", err);
+  }
+
+  // ---- occasional point-in-time measurements (weight, height, etc.) —
+  // usually empty unless logged manually, cheap to check anyway. ----
+  const sampleTypes = ["weight", "height", "body-fat", "blood-glucose", "core-body-temperature"];
+  const sampleFieldMap = {
+    weight: (v, day) => { day.weightGrams = toNumber(v.weightGrams); },
+    height: (v, day) => { day.heightMillimeters = toNumber(v.heightMillimeters); },
+    "body-fat": (v, day) => { day.bodyFatPct = toNumber(v.percentage); },
+    "blood-glucose": (v, day) => { day.bloodGlucoseMgDl = toNumber(v.bloodGlucoseMilligramsPerDeciliter); },
+    "core-body-temperature": (v, day) => { day.coreBodyTempCelsius = toNumber(v.temperatureCelsius); }
+  };
+  for (const dataType of sampleTypes) {
+    try {
+      const field = camelCase(dataType);
+      const snakeField = dataType.replace(/-/g, "_");
+      const filter = `${snakeField}.sample_time.physical_time >= "${start}T00:00:00Z" AND ${snakeField}.sample_time.physical_time < "${queryEnd}T00:00:00Z"`;
+      const points = await fetchDataPointsList(token, dataType, filter);
+      points.forEach((point) => {
+        const value = point[field];
+        const civil = value && value.sampleTime && value.sampleTime.civilTime;
+        const date = civil && civilDateToStr(civil);
+        if (!date || !value) return;
+        addRaw(date, dataType, point);
+        sampleFieldMap[dataType](value, ensureDay(date));
+      });
+    } catch (err) {
+      warn(dataType, err);
+    }
+  }
+
+  // ---- continuous heart rate: short window only (see HEART_RATE_SYNC_DAYS),
+  // aggregated to a daily min/max/avg/count rather than kept per-point. ----
+  try {
+    const filter = `heart_rate.sample_time.physical_time >= "${heartRateStart}T00:00:00Z" AND heart_rate.sample_time.physical_time < "${queryEnd}T00:00:00Z"`;
+    const points = await fetchDataPointsAllPages(token, "heart-rate", filter, 20);
+    const byDay = {};
+    points.forEach((point) => {
+      const value = point.heartRate;
+      const civil = value && value.sampleTime && value.sampleTime.civilTime;
+      const date = civil && civilDateToStr(civil);
+      const bpm = value && toNumber(value.beatsPerMinute);
+      if (!date || bpm == null) return;
+      (byDay[date] = byDay[date] || []).push(bpm);
+    });
+    Object.entries(byDay).forEach(([date, bpms]) => {
+      const day = ensureDay(date);
+      day.heartRateMin = Math.min(...bpms);
+      day.heartRateMax = Math.max(...bpms);
+      day.heartRateAvg = Math.round((bpms.reduce((a, b) => a + b, 0) / bpms.length) * 10) / 10;
+      day.heartRateSampleCount = bpms.length;
+    });
+  } catch (err) {
+    warn("heart-rate", err);
   }
 
   const rows = Object.values(byDate);
@@ -961,6 +1318,12 @@ async function renderWearableToday() {
   if (row.steps != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.steps).toLocaleString()}</span><span class="w-label">steps</span></div>`);
   if (row.sleepMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${(row.sleepMinutes / 60).toFixed(1)}h</span><span class="w-label">sleep</span></div>`);
   if (row.restingHeartRate != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.restingHeartRate)}</span><span class="w-label">resting HR</span></div>`);
+  if (row.activeZoneMinutes != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.activeZoneMinutes)}</span><span class="w-label">active zone min</span></div>`);
+  if (row.activeCalories != null) parts.push(`<div class="wearable-stat"><span class="w-value">${Math.round(row.activeCalories)}</span><span class="w-label">active cal</span></div>`);
+  if (row.oxygenSaturationAvg != null) parts.push(`<div class="wearable-stat"><span class="w-value">${row.oxygenSaturationAvg.toFixed(1)}%</span><span class="w-label">SpO2</span></div>`);
+  // Everything else this syncs (distance, HR zones, exercise sessions,
+  // HRV, respiratory rate, skin temp, VO2 max...) doesn't crowd this card —
+  // it's all in the CSV/JSON export on the History tab for later analysis.
   card.innerHTML = `<div class="wearable-stats-row">${parts.join("")}</div>`;
 }
 

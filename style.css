@@ -600,7 +600,9 @@ textarea { resize: vertical; }
 
 .wearable-stats-row {
   display: flex;
-  gap: 1.4rem;
+  flex-wrap: wrap;
+  gap: 1.4rem 1.8rem;
+  row-gap: 0.9rem;
 }
 
 .wearable-stat {

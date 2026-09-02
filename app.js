@@ -762,7 +762,7 @@ function extractRollupValue(point, dataType) {
     if (typeof c === "number") return c;
     if (typeof c === "string" && c.trim() !== "" && !isNaN(Number(c))) return Number(c);
     if (typeof c === "object") {
-      for (const key of ["value", "count", "minutes", "durationMinutes", "beatsPerMinute", "sum", "average"]) {
+      for (const key of ["value", "count", "countSum", "minutes", "durationMinutes", "beatsPerMinute", "sum", "average"]) {
         if (typeof c[key] === "number") return c[key];
         if (typeof c[key] === "string" && !isNaN(Number(c[key]))) return Number(c[key]);
       }
@@ -771,8 +771,42 @@ function extractRollupValue(point, dataType) {
   return null;
 }
 
-// Pulls each data type's daily rollup for the sync window and stores
-// whatever numbers it can find per calendar day, alongside the raw response.
+// Converts an RFC-3339 timestamp plus a Google-style UTC offset (e.g.
+// "-14400s") into the local calendar date (YYYY-MM-DD) at that offset.
+// Used for sleep, which is attributed to the day a session *ends*.
+function isoWithOffsetToDateStr(iso, offsetStr) {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return null;
+  const offsetSeconds = offsetStr ? parseInt(offsetStr, 10) || 0 : 0;
+  const shifted = new Date(ms + offsetSeconds * 1000);
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}-${String(shifted.getUTCDate()).padStart(2, "0")}`;
+}
+
+async function fetchDailyRollup(token, dataType, start, end) {
+  const res = await fetch(`${GOOGLE_HEALTH_API}/users/me/dataTypes/${dataType}/dataPoints:dailyRollUp`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ range: { start: { date: civilDate(start) }, end: { date: civilDate(end) } } })
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(json.error?.message || `HTTP ${res.status}`), { body: json });
+  return json.rollupDataPoints || [];
+}
+
+async function fetchDataPointsList(token, dataType, filter) {
+  const url = `${GOOGLE_HEALTH_API}/users/me/dataTypes/${dataType}/dataPoints?${new URLSearchParams({ filter, pageSize: "100" })}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(json.error?.message || `HTTP ${res.status}`), { body: json });
+  return json.dataPoints || [];
+}
+
+// Pulls each data type's data for the sync window and stores whatever
+// numbers it can find per calendar day, alongside the raw response. Only
+// "steps" actually supports the dailyRollUp action Google's API implies is
+// universal — "sleep" and "daily-resting-heart-rate" are list-only, and
+// sleep in particular is filtered (and dated) by when a session *ends*,
+// not starts, since that's the morning you'd credit last night's sleep to.
 async function syncWearableData() {
   const token = await getValidAccessToken();
   if (!token) {
@@ -784,34 +818,56 @@ async function syncWearableData() {
   const end = todayStr();
   const start = addDays(end, -WEARABLE_SYNC_DAYS);
   const byDate = {};
+  const addRaw = (date, dataType, point) => {
+    byDate[date] = byDate[date] || { date, raw: {} };
+    byDate[date].raw[dataType] = point;
+  };
 
-  for (const dataType of WEARABLE_DATA_TYPES) {
-    try {
-      const res = await fetch(`${GOOGLE_HEALTH_API}/users/me/dataTypes/${dataType}/dataPoints:dailyRollUp`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ range: { start: civilDate(start), end: civilDate(end) } })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        console.warn(`Google Health "${dataType}" rollup failed (${res.status}):`, json);
-        continue;
+  try {
+    const points = await fetchDailyRollup(token, "steps", start, end);
+    points.forEach((point) => {
+      const date = civilDateToStr(point.civilStartTime);
+      if (!date) return;
+      addRaw(date, "steps", point);
+      const value = extractRollupValue(point, "steps");
+      if (value != null) byDate[date].steps = value;
+    });
+  } catch (err) {
+    console.warn('Google Health "steps" sync error:', err);
+  }
+
+  try {
+    const filter = `sleep.interval.civil_end_time >= "${start}" AND sleep.interval.civil_end_time < "${end}"`;
+    const points = await fetchDataPointsList(token, "sleep", filter);
+    points.forEach((point) => {
+      const interval = point.sleep && point.sleep.interval;
+      if (!interval || !interval.startTime || !interval.endTime) return;
+      const date = isoWithOffsetToDateStr(interval.endTime, interval.endUtcOffset);
+      if (!date) return;
+      addRaw(date, "sleep", point);
+      const minutes = Math.round((Date.parse(interval.endTime) - Date.parse(interval.startTime)) / 60000);
+      if (Number.isFinite(minutes) && minutes > 0) {
+        byDate[date].sleepMinutes = (byDate[date].sleepMinutes || 0) + minutes;
       }
-      const points = json.rollupDataPoints || json.dataPoints || [];
-      points.forEach((point) => {
-        const date = civilDateToStr(point.civilStartTime || point.civilDate || point.date);
-        if (!date) return;
-        byDate[date] = byDate[date] || { date, raw: {} };
-        byDate[date].raw[dataType] = point;
-        const value = extractRollupValue(point, dataType);
-        if (value === null) return;
-        if (dataType === "steps") byDate[date].steps = value;
-        else if (dataType === "sleep") byDate[date].sleepMinutes = value;
-        else if (dataType === "daily-resting-heart-rate") byDate[date].restingHeartRate = value;
-      });
-    } catch (err) {
-      console.warn(`Google Health "${dataType}" sync error:`, err);
-    }
+    });
+  } catch (err) {
+    console.warn('Google Health "sleep" sync error:', err);
+  }
+
+  try {
+    const filter = `daily_resting_heart_rate.date >= "${start}" AND daily_resting_heart_rate.date < "${end}"`;
+    const points = await fetchDataPointsList(token, "daily-resting-heart-rate", filter);
+    points.forEach((point) => {
+      const summary = point.dailyRestingHeartRate;
+      if (!summary) return;
+      const date = civilDateToStr(summary.date);
+      if (!date) return;
+      addRaw(date, "daily-resting-heart-rate", point);
+      const value = extractRollupValue({ dailyRestingHeartRate: summary }, "daily-resting-heart-rate");
+      if (value != null) byDate[date].restingHeartRate = value;
+    });
+  } catch (err) {
+    console.warn('Google Health "daily-resting-heart-rate" sync error:', err);
   }
 
   const rows = Object.values(byDate);

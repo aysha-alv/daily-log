@@ -2,7 +2,7 @@
 // Dexie library) is served from this same origin, so once it's cached the
 // core app works with no network at all. The one exception is the optional
 // wearable sync, which talks directly to Google's servers when you use it.
-const CACHE_NAME = "daily-log-v14";
+const CACHE_NAME = "daily-log-v15";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -13,7 +13,19 @@ const APP_SHELL = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME).then((cache) =>
+      // cache.addAll() fetches with default HTTP-cache semantics, which can
+      // silently pull a stale copy of a file out of the browser's disk cache
+      // instead of the network — so a version bump here doesn't guarantee
+      // the new cache actually holds the new files. { cache: "reload" }
+      // forces every install fetch to bypass HTTP cache and go to the
+      // network, so each new CACHE_NAME really does start from fresh files.
+      Promise.all(
+        APP_SHELL.map((url) =>
+          fetch(url, { cache: "reload" }).then((res) => cache.put(url, res))
+        )
+      )
+    )
   );
   self.skipWaiting();
 });

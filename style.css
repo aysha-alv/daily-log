@@ -92,27 +92,6 @@ body { padding-bottom: 2.5rem; }
   border-bottom: 1px solid var(--border);
 }
 
-.topbar h1 {
-  margin: 0;
-  font-size: 1.2rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--gray-900);
-}
-
-.topbar h1::before {
-  content: "";
-  display: inline-block;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 7px;
-  background: var(--primary);
-  flex: 0 0 auto;
-}
-
 .date-picker {
   display: flex;
   align-items: center;

@@ -150,7 +150,13 @@ body { padding-bottom: 2.5rem; }
   background: var(--card);
   border-bottom: 1px solid var(--border);
   position: sticky;
-  top: 5.05rem;
+  /* Set from JS (syncTopbarHeight in app.js) to the topbar's real rendered
+     height, since that height changes whenever the "not today" banner
+     shows/hides. A hardcoded value here would drift out of sync with the
+     banner and leave a gap — or worse, bury the tabs under the banner —
+     whenever the topbar's height changes. The fallback only matters before
+     the first JS paint. */
+  top: var(--topbar-h, 4.25rem);
   z-index: 9;
 }
 

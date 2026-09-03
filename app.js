@@ -267,6 +267,17 @@ function updateDateIndicator() {
   if (!isToday) {
     $("#notTodayBanner").textContent = `You're viewing ${niceDate(currentDate)}, not today`;
   }
+  // The banner toggling changes the topbar's height, and the tabs bar below
+  // it is sticky at a height that has to track that exactly — otherwise the
+  // tabs either leave a gap or (worse) end up hidden behind the banner once
+  // both are stuck at the top of a scrolled page. See the --topbar-h rule
+  // on .tabs in style.css.
+  syncTopbarHeight();
+}
+
+function syncTopbarHeight() {
+  const topbar = document.querySelector(".topbar");
+  if (topbar) document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
 }
 
 function wireDateNav() {
@@ -300,6 +311,11 @@ function wireDateNav() {
       await loadEntryForDate(currentDate);
     }
   });
+
+  // Rotating the phone or changing the system text size can change the
+  // topbar's height without the banner itself toggling, so keep the tabs
+  // bar's sticky offset in sync then too.
+  window.addEventListener("resize", syncTopbarHeight);
 }
 
 // ---------- Entry load / render ----------

@@ -2,7 +2,7 @@
 // Dexie library) is served from this same origin, so once it's cached the
 // core app works with no network at all. The one exception is the optional
 // wearable sync, which talks directly to Google's servers when you use it.
-const CACHE_NAME = "daily-log-v13";
+const CACHE_NAME = "daily-log-v14";
 const APP_SHELL = [
   "./",
   "./index.html",

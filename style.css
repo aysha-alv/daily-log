@@ -143,6 +143,28 @@ body { padding-bottom: 2.5rem; }
 }
 .date-picker button:active { background: var(--gray-200); }
 
+.today-btn {
+  width: auto !important;
+  padding: 0 0.7rem;
+  font-size: 0.8rem !important;
+  font-weight: 700;
+  border-color: var(--primary) !important;
+  color: var(--primary) !important;
+  background: var(--card) !important;
+}
+.today-btn:active { background: var(--gray-50) !important; }
+
+.not-today-banner {
+  margin: 0.55rem 0 0;
+  padding: 0.4rem 0.7rem;
+  border-radius: var(--radius);
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+}
+
 /* ---------- Tabs ---------- */
 .tabs {
   display: flex;

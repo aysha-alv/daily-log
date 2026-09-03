@@ -107,6 +107,10 @@ async function init() {
   } else {
     maybeBackgroundSync();
   }
+
+  // Best-effort catch-up: if today's auto-backup hasn't run yet (e.g. you
+  // opened the app but didn't save an entry today), do it now.
+  maybeBackupCsv();
 }
 
 // ---------- Settings ----------
@@ -238,20 +242,63 @@ function switchTab(tab) {
 }
 
 // ---------- Date navigation ----------
+// Tracks whether the currently-shown date is "today" *as a concept* rather
+// than a specific date string — set false the moment the person manually
+// picks a different day (deliberate backlogging, which should stick), and
+// true again whenever they land back on today. Used by the visibility
+// listener below to tell "backgrounded on today, reopened after midnight"
+// (snap forward) apart from "deliberately looking at yesterday" (leave it).
+let followingToday = true;
+
+function goToDate(date) {
+  currentDate = date;
+  followingToday = currentDate === todayStr();
+  $("#entryDate").value = currentDate;
+  updateDateIndicator();
+}
+
+// Makes it unmistakable when you're not looking at today, since the date
+// picker alone is easy to glance past — this is what was causing entries
+// meant for today to get typed into a leftover "yesterday" view instead.
+function updateDateIndicator() {
+  const isToday = currentDate === todayStr();
+  $("#jumpToday").classList.toggle("hidden", isToday);
+  $("#notTodayBanner").classList.toggle("hidden", isToday);
+  if (!isToday) {
+    $("#notTodayBanner").textContent = `You're viewing ${niceDate(currentDate)}, not today`;
+  }
+}
+
 function wireDateNav() {
   $("#entryDate").addEventListener("change", async (e) => {
-    currentDate = e.target.value || todayStr();
+    goToDate(e.target.value || todayStr());
     await loadEntryForDate(currentDate);
   });
   $("#prevDay").addEventListener("click", async () => {
-    currentDate = addDays(currentDate, -1);
-    $("#entryDate").value = currentDate;
+    goToDate(addDays(currentDate, -1));
     await loadEntryForDate(currentDate);
   });
   $("#nextDay").addEventListener("click", async () => {
-    currentDate = addDays(currentDate, 1);
-    $("#entryDate").value = currentDate;
+    goToDate(addDays(currentDate, 1));
     await loadEntryForDate(currentDate);
+  });
+  $("#jumpToday").addEventListener("click", async () => {
+    goToDate(todayStr());
+    await loadEntryForDate(currentDate);
+  });
+
+  // A phone browser/PWA that's backgrounded rather than closed keeps this
+  // page's JS state alive — currentDate doesn't reset on its own just
+  // because the calendar day rolled over while it sat hidden. If the
+  // person was following "today" (not deliberately parked on a past day),
+  // bring them forward to the real today the moment the app is visible
+  // again; leave a deliberate backlog view exactly where they left it.
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible") return;
+    if (followingToday && currentDate !== todayStr()) {
+      goToDate(todayStr());
+      await loadEntryForDate(currentDate);
+    }
   });
 }
 
@@ -261,6 +308,7 @@ async function loadEntryForDate(date) {
   currentEntry = existing ? JSON.parse(JSON.stringify(existing)) : emptyEntry(date);
   renderEntryForm();
   $("#saveStatus").textContent = existing ? "Loaded a saved entry for this day." : "";
+  updateDateIndicator();
   await renderWearableToday();
 }
 
@@ -458,6 +506,11 @@ function wireEntryForm() {
 
     $("#saveStatus").textContent = `Saved ${niceDate(currentDate)}.`;
     updateCycleHint();
+
+    // Best-effort daily backup: rides this real click's user-activation so
+    // the browser reliably allows the auto-triggered download. No-ops if
+    // today's backup already ran.
+    maybeBackupCsv();
   });
 }
 
@@ -521,8 +574,7 @@ function wireHistory() {
     const date = e.target.dataset.date;
     if (!date) return;
     if (e.target.classList.contains("edit-btn")) {
-      currentDate = date;
-      $("#entryDate").value = date;
+      goToDate(date);
       await loadEntryForDate(date);
       switchTab("today");
     } else if (e.target.classList.contains("delete-btn")) {
@@ -648,6 +700,33 @@ function downloadFile(content, filename, mime) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+// Everything in this app lives only in this one browser's local storage —
+// deleting the app (or its site data) deletes the data with it, which is
+// exactly what happened once already. This writes a dated CSV snapshot to
+// the device's normal Downloads/Files area (outside the app's own storage,
+// so it survives an app delete/reinstall) at most once per calendar day.
+// It's a floor, not a full solution — it only runs while the app is open,
+// so a day you never open the app on won't get backed up, and it's still
+// one-device-only. Runs after a save (a real tap, which browsers are most
+// reliable about allowing a download from) and once on startup as a
+// catch-up for days you open the app without editing today's entry.
+async function maybeBackupCsv() {
+  try {
+    const lastRow = await db.settings.get("lastCsvBackupDate");
+    const today = todayStr();
+    if (lastRow && lastRow.value === today) return;
+    const entries = await db.entries.orderBy("date").toArray();
+    if (!entries.length) return;
+    const csv = await toCsv(entries);
+    downloadFile(csv, `daily-log-backup-${today}.csv`, "text/csv");
+    await db.settings.put({ key: "lastCsvBackupDate", value: today });
+  } catch (err) {
+    // Best-effort — a blocked/failed auto-download should never break the
+    // rest of the app.
+    console.warn("Daily CSV backup failed:", err);
+  }
 }
 
 function escapeHtml(str) {
